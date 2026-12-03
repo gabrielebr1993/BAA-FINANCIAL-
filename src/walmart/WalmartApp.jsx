@@ -5511,6 +5511,7 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
   }
   const marcar = async (f, estado) => { await guardar(COL.facturas, f.id, { estado }); walToast(estado === 'cobrada' ? 'Factura cobrada ✓' : 'Factura reabierta') }
   const borrarF = async (f) => { if (window.confirm(`¿Borrar la factura ${f.numero}?`)) { await borrar(COL.facturas, f.id); walToast('Factura borrada') } }
+  const [editarFactura, setEditarFactura] = useState(null)
   const lista = [...facturas].sort((a, b) => String(b.emitidaEn || '').localeCompare(String(a.emitidaEn || '')))
 
   return (
@@ -5583,6 +5584,7 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
               <span className="text-xs text-slate-400">vence {f.venceEl}</span>
               <div className="ml-auto flex gap-3 text-xs">
                 <button className="font-semibold text-brand-gold hover:underline" onClick={() => pdfFactura(f)}>PDF</button>
+                <button className="font-semibold text-brand-steel hover:text-brand-navy hover:underline dark:hover:text-white" onClick={() => setEditarFactura(f)}>editar</button>
                 {f.estado !== 'cobrada'
                   ? <button className="font-semibold text-emerald-600 hover:underline" onClick={() => marcar(f, 'cobrada')}>marcar cobrada</button>
                   : <button className="font-semibold text-slate-400 hover:text-brand-navy" onClick={() => marcar(f, 'emitida')}>reabrir</button>}
@@ -5592,8 +5594,102 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
           )
         })}
       </div>
-      <p className="mt-3 text-[11px] text-slate-400">La factura suma las rutas <b>completadas</b> del período × tarifa de Walmart de cada ruta. Vence a 30 días (net 30). Para el flujo de caja, registra el cobro real en <b>Financiero → Registrar cobro de Walmart</b>.</p>
+      <p className="mt-3 text-[11px] text-slate-400">La factura suma las rutas <b>completadas</b> del período × tarifa de Walmart de cada ruta. Vence a 30 días (net 30). Puedes <b>editar</b> cualquier factura (número, líneas, montos, notas, fechas) sin importar su estado. Para el flujo de caja, registra el cobro real en <b>Financiero → Registrar cobro de Walmart</b>.</p>
+      {editarFactura && <FacturaEditor factura={editarFactura} onCerrar={() => setEditarFactura(null)} />}
     </div>
+  )
+}
+
+// ── EDITAR FACTURA (cualquier estado) ────────────────────────────────────────
+// Permite corregir número, fechas, estado, bill-to, notas, líneas y total de una
+// factura ya generada, sin importar si está Emitida, Cobrada o Vencida.
+function FacturaEditor({ factura, onCerrar }) {
+  const [f, setF] = useState(() => ({
+    numero: '', estado: 'emitida', invoiceDate: '', emitidaEn: hoyISO(), venceEl: '', desde: '', hasta: '',
+    almacenNombre: '', billTo: '', total: 0, lineas: [], ...factura,
+    notasText: Array.isArray(factura.notas) ? factura.notas.join('\n') : (factura.notas || ''),
+  }))
+  const [guardando, setGuardando] = useState(false)
+  const [err, setErr] = useState('')
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }))
+  const setLinea = (i, k, v) => setF((x) => ({ ...x, lineas: x.lineas.map((l, j) => (j === i ? { ...l, [k]: v } : l)) }))
+  const addLinea = () => setF((x) => ({ ...x, lineas: [...(x.lineas || []), { n: (x.lineas?.length || 0) + 1, desc: '', qty: 1, rate: 0, amount: 0 }] }))
+  const delLinea = (i) => setF((x) => ({ ...x, lineas: x.lineas.filter((_, j) => j !== i) }))
+  const sumaLineas = money2((f.lineas || []).reduce((a, l) => a + (Number(l.amount) || 0), 0))
+  const salvar = async (descargar) => {
+    if (!String(f.numero).trim()) { setErr('La factura necesita un número.'); return }
+    setGuardando(true); setErr('')
+    try {
+      const notasArr = String(f.notasText || '').split('\n').map((s) => s.trim()).filter(Boolean)
+      const lineas = (f.lineas || []).map((l, i) => ({ n: i + 1, desc: l.desc, qty: l.qty, rate: (l.rate !== '' && l.rate != null && !isNaN(Number(l.rate))) ? Number(l.rate) : l.rate, amount: money2(l.amount) }))
+      const patch = {
+        numero: String(f.numero).trim(), estado: f.estado, invoiceDate: f.invoiceDate, emitidaEn: f.emitidaEn, venceEl: f.venceEl,
+        desde: f.desde, hasta: f.hasta, almacenNombre: f.almacenNombre, billTo: f.billTo,
+        notas: notasArr, lineas, total: money2(f.total),
+      }
+      await guardar(COL.facturas, factura.id, patch)
+      await auditar('factura_editada', `${patch.numero} · ${dinero(patch.total)} · estado ${patch.estado}`)
+      walToast('Factura actualizada ✓', 'gold')
+      if (descargar) pdfFactura({ ...factura, ...patch })
+      onCerrar()
+    } catch (e) { setErr('No se pudo guardar: ' + (e.message || e)) } finally { setGuardando(false) }
+  }
+  return (
+    <Modal titulo={`Editar factura ${factura.numero || ''}`} onCerrar={onCerrar} ancho="max-w-3xl">
+      <Grid>
+        <F label="Número"><Input value={f.numero} onChange={(e) => set('numero', e.target.value)} /></F>
+        <F label="Estado"><Select value={f.estado} onChange={(e) => set('estado', e.target.value)}><option value="emitida">Emitida</option><option value="cobrada">Cobrada</option></Select></F>
+        <F label="Fecha de emisión (texto PDF)"><Input value={f.invoiceDate} onChange={(e) => set('invoiceDate', e.target.value)} placeholder="MM/DD/AAAA" /></F>
+        <F label="Emitida en"><DateField value={f.emitidaEn} onChange={(e) => set('emitidaEn', e.target.value)} /></F>
+        <F label="Vence el"><DateField value={f.venceEl} onChange={(e) => set('venceEl', e.target.value)} /></F>
+        <F label="Almacén (texto)"><Input value={f.almacenNombre} onChange={(e) => set('almacenNombre', e.target.value)} /></F>
+        <F label="Período desde"><DateField value={f.desde} onChange={(e) => set('desde', e.target.value)} /></F>
+        <F label="Período hasta"><DateField value={f.hasta} onChange={(e) => set('hasta', e.target.value)} /></F>
+      </Grid>
+      <div className="mt-3">
+        <div className="mb-1 flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase text-slate-400">Líneas de la factura</span>
+          <button type="button" onClick={addLinea} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-gold hover:underline"><Plus size={13} /> Agregar línea</button>
+        </div>
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+          <table className="w-full min-w-[560px] text-sm">
+            <thead><tr className="bg-slate-50 text-[10px] uppercase text-slate-500 dark:bg-slate-800/60"><th className="px-2 py-1.5 text-left">#</th><th className="px-2 text-left">Description</th><th className="px-2 text-right">Qty</th><th className="px-2 text-right">Rate</th><th className="px-2 text-right">Amount</th><th className="px-2"></th></tr></thead>
+            <tbody>
+              {(f.lineas || []).length === 0 && <tr><td colSpan={6} className="px-3 py-3 text-center text-xs text-slate-400">Sin líneas. Agrega una.</td></tr>}
+              {(f.lineas || []).map((l, i) => (
+                <tr key={i} className="border-t border-slate-100 dark:border-slate-700/50">
+                  <td className="px-2 py-1 text-slate-400">{i + 1}</td>
+                  <td className="px-2 py-1"><Input value={l.desc || ''} onChange={(e) => setLinea(i, 'desc', e.target.value)} className="min-w-[160px]" /></td>
+                  <td className="px-2 py-1"><Input value={l.qty ?? ''} onChange={(e) => setLinea(i, 'qty', e.target.value)} className="w-16 text-right" /></td>
+                  <td className="px-2 py-1"><Input value={l.rate ?? ''} onChange={(e) => setLinea(i, 'rate', e.target.value)} className="w-20 text-right" /></td>
+                  <td className="px-2 py-1"><Input type="number" value={l.amount ?? ''} onChange={(e) => setLinea(i, 'amount', e.target.value)} className="w-24 text-right font-mono" /></td>
+                  <td className="px-2 py-1 text-right"><button type="button" onClick={() => delLinea(i)} className="text-rose-400 hover:text-rose-600"><Trash2 size={14} /></button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <F label="TOTAL"><Input type="number" value={f.total} onChange={(e) => set('total', e.target.value)} className="w-32 font-mono font-bold" /></F>
+          <button type="button" onClick={() => set('total', sumaLineas)} className="mb-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-500 hover:text-brand-navy dark:border-slate-700">= suma de líneas ({dinero(sumaLineas)})</button>
+          {money2(f.total) !== sumaLineas && <span className="mb-1 text-[11px] text-amber-600">⚠ el total no coincide con la suma de líneas</span>}
+        </div>
+      </div>
+      <div className="mt-3">
+        <F label="Bill to"><textarea value={f.billTo || ''} onChange={(e) => set('billTo', e.target.value)} rows={2} className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-800" /></F>
+      </div>
+      <div className="mt-3">
+        <div className="mb-1 text-[11px] font-bold uppercase text-slate-400">Notes (una por línea)</div>
+        <textarea value={f.notasText} onChange={(e) => set('notasText', e.target.value)} rows={3} className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-800" />
+      </div>
+      {err && <Aviso tipo="error" className="mt-2">{err}</Aviso>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Boton variant="gold" disabled={guardando} onClick={() => salvar(false)}>{guardando ? <Spinner /> : 'Guardar cambios'}</Boton>
+        <Boton variant="ghost" disabled={guardando} onClick={() => salvar(true)}>Guardar y descargar PDF</Boton>
+        <Boton variant="ghost" onClick={onCerrar}>Cancelar</Boton>
+      </div>
+      <p className="mt-2 text-[11px] text-slate-400">Puedes editar la factura en cualquier estado. Los cambios se reflejan en el PDF y quedan registrados en auditoría.</p>
+    </Modal>
   )
 }
 
