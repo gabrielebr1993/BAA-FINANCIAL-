@@ -253,17 +253,26 @@ function procesarSpeedXNuevo(wb, nombreArchivo = '') {
   const leerCR = (nombreHoja, esRefund) => {
     const ws = hoja(wb, nombreHoja); if (!ws) return []
     const mc = filasMatriz(ws)
-    const ix = indices(mc[0], [
-      ['track', ['Tracking Number', 'TrackingNo'], 0],
-      ['driver', ['Driver'], 10],
-      ['valor', ['Claim Value ($)', 'Claim Value'], 13],
-      ['tipo', ['Claim Type'], 12],
-      ['ruta', ['Last Physical Delivery Route Name', 'Route'], 11],
-      ['zip', ['Zip Code'], 6],
-      ['periodo', ['Week Filed (Fin. Wk)', 'Week Filed'], 3],
+    // Detecta la fila de ENCABEZADO (tolera filas de título vacías o de banner
+    // arriba de la tabla): la primera fila que trae "Tracking…" y algo de "Claim".
+    let hr = 0
+    for (let i = 0; i < Math.min(10, mc.length); i++) {
+      const row = (mc[i] || []).map(norm)
+      const tieneTrack = row.some((c) => c.includes('trackingnumber') || c === 'trackingno' || c === 'tracking')
+      const tieneClaim = row.some((c) => c.includes('claim') || c.includes('value') || c.includes('amount'))
+      if (tieneTrack && tieneClaim) { hr = i; break }
+    }
+    const ix = indices(mc[hr], [
+      ['track', ['Tracking Number', 'TrackingNo', 'Tracking'], 0],
+      ['driver', ['Driver', 'Courier', 'Driver Name'], 10],
+      ['valor', ['Claim Value ($)', 'Claim Value', 'Value ($)', 'Claim Amount', 'Amount', 'Value'], 13],
+      ['tipo', ['Claim Type', 'Type'], 12],
+      ['ruta', ['Last Physical Delivery Route Name', 'Route Name', 'Route'], 11],
+      ['zip', ['Zip Code', 'Zipcode', 'Postal Code'], 6],
+      ['periodo', ['Week Filed (Fin. Wk)', 'Week Filed', 'Week'], 3],
     ])
     const out = []
-    for (let r = 1; r < mc.length; r++) {
+    for (let r = hr + 1; r < mc.length; r++) {
       const f = mc[r]; if (!f || !f[ix.track]) continue
       const val = Math.abs(toNum(f[ix.valor]))
       const courier = String(f[ix.driver] ?? '').trim().replace(/\s+/g, ' ')
