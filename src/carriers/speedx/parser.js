@@ -262,11 +262,14 @@ function procesarSpeedXNuevo(wb, nombreArchivo = '') {
       const tieneClaim = row.some((c) => c.includes('claim') || c.includes('value') || c.includes('amount'))
       if (tieneTrack && tieneClaim) { hr = i; break }
     }
+    // El valor del claim prioriza el monto CONFIRMADO por la región (lo que de
+    // verdad se cobra); si no, el inicial de HQ; si no, el formato viejo
+    // "Claim Value ($)". El tipo prioriza "[Regional] Claim Type".
     const ix = indices(mc[hr], [
       ['track', ['Tracking Number', 'TrackingNo', 'Tracking'], 0],
       ['driver', ['Driver', 'Courier', 'Driver Name'], 10],
-      ['valor', ['Claim Value ($)', 'Claim Value', 'Value ($)', 'Claim Amount', 'Amount', 'Value'], 13],
-      ['tipo', ['Claim Type', 'Type'], 12],
+      ['valor', ['[Regional] Confirmed Claim Amount ($)', 'Confirmed Claim Amount ($)', 'Confirmed Claim Amount', '[HQ] Initial Claim Amount ($)', 'Initial Claim Amount ($)', 'Claim Value ($)', 'Claim Value', 'Claim Amount ($)', 'Claim Amount', 'Value ($)'], 13],
+      ['tipo', ['[Regional] Claim Type', 'Claim Type', 'Claim Category'], 12],
       ['ruta', ['Last Physical Delivery Route Name', 'Route Name', 'Route'], 11],
       ['zip', ['Zip Code', 'Zipcode', 'Postal Code'], 6],
       ['periodo', ['Week Filed (Fin. Wk)', 'Week Filed', 'Week'], 3],
