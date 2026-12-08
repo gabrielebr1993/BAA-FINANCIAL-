@@ -600,6 +600,111 @@ export function facturaFlashMile(rutas, desde, hasta, almacenId, almacenes, opts
   return { lineas: conN, total, baseTotal, totalRutas: completadas.length }
 }
 
+// Fecha ISO → "04Dec2026" (o "04DEC2026" en mayúsculas) para el template Flash Mile.
+const MES3_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+export function fmtDMY(iso, upper = false) {
+  const [y, m, d] = String(iso || '').split('-')
+  if (!y || !m || !d) return String(iso || '')
+  const mm = MES3_EN[Number(m) - 1] || m
+  const s = `${d}${mm}${y}`
+  return upper ? s.toUpperCase() : s
+}
+
+// ── FACTURA FLASH MILE v2 (template oficial "Delivery Service Provider Invoice") ─
+// Una línea por UBICACIÓN + FECHA DE SERVICIO (+ tarifa), con Line Type. Line Total
+// = QTY × (Base Rate + Rural Surcharge) + OT hrs × $30. Reemplaza el formato viejo.
+export function facturaFlashMileV2(rutas, desde, hasta, almacenId, almacenes, opts = {}) {
+  const alm = (id) => (almacenes || []).find((a) => a.id === id)
+  const storeNo = (a) => String(a?.numeroDC || '').trim()
+  const loc = (a) => { const n = storeNo(a); const geo = [a?.ciudad || '', a?.estado || ''].filter(Boolean).join(', '); return `Store #${n || '—'}${geo ? ` - ${geo}` : ''}` }
+  const enRango = (r) => r.fecha >= desde && r.fecha <= hasta && (!almacenId || r.almacenId === almacenId)
+  const routeHrs = (opts.routeHrs != null && opts.routeHrs !== '') ? opts.routeHrs : 8
+  const OT_RATE = 30
+
+  // Rutas completadas (incluye GO Home): agrupadas por tienda | fecha | tarifa.
+  const grupos = {}
+  for (const r of (rutas || []).filter((r) => r.estado === 'completada' && enRango(r))) {
+    const rate = money2(Number(r.tarifaWalmart) || 0)
+    const k = `${r.almacenId}|${r.fecha}|${rate}`
+    if (!grupos[k]) grupos[k] = { almacenId: r.almacenId, fecha: r.fecha, rate, qty: 0, otIng: 0, goHome: false, drivers: new Set() }
+    const g = grupos[k]; g.qty += 1; g.otIng = money2(g.otIng + (Number(r.otIngreso) || 0))
+    if (r.goHome) { g.goHome = true; if (r.driverNombre) g.drivers.add(r.driverNombre) }
+  }
+  // Canceladas facturables (WMT-Released): agrupadas por tienda | fecha | tarifa.
+  const gcanc = {}
+  for (const r of (rutas || []).filter((r) => r.estado === 'cancelada' && r.wmtReleased && enRango(r))) {
+    const rate = money2(Number(r.tarifaWalmart) || 0)
+    const k = `${r.almacenId}|${r.fecha}|${rate}`
+    if (!gcanc[k]) gcanc[k] = { almacenId: r.almacenId, fecha: r.fecha, rate, qty: 0 }
+    gcanc[k].qty += 1
+  }
+
+  const lineas = []
+  let baseRoutePay = 0
+  const ordenar = (obj) => Object.keys(obj).sort((a, b) => obj[a].fecha.localeCompare(obj[b].fecha) || String(obj[a].almacenId).localeCompare(String(obj[b].almacenId)) || obj[b].rate - obj[a].rate)
+  for (const k of ordenar(grupos)) {
+    const g = grupos[k]; const a = alm(g.almacenId)
+    const rural = money2(Number(a?.ruralSurcharge) || 0)
+    const otHrs = g.otIng > 0 ? Math.round((g.otIng / OT_RATE) * 100) / 100 : 0
+    const lineTotal = money2(g.qty * (g.rate + rural) + otHrs * OT_RATE)
+    baseRoutePay = money2(baseRoutePay + g.qty * g.rate)
+    const notes = g.goHome ? `GO Home ${fmtDMY(g.fecha)}${g.drivers.size ? ` (${[...g.drivers].join(', ')})` : ''}` : ''
+    lineas.push({ serviceDate: g.fecha, location: loc(a), lineType: 'Completed Route', routeHrs, qty: g.qty, baseRate: g.rate, rural: rural > 0 ? rural : '', otHrs: otHrs > 0 ? otHrs : '', lineTotal, notes })
+  }
+  for (const k of ordenar(gcanc)) {
+    const g = gcanc[k]; const a = alm(g.almacenId)
+    const lineTotal = money2(g.qty * g.rate); baseRoutePay = money2(baseRoutePay + lineTotal)
+    lineas.push({ serviceDate: g.fecha, location: loc(a), lineType: 'Billable Cancelled Route', routeHrs, qty: g.qty, baseRate: g.rate, rural: '', otHrs: '', lineTotal, notes: 'WMT-Released cancellation (<12h notice)' })
+  }
+  // Performance Bonus (1% de Base Route Pay) — línea aparte, opcional.
+  if (opts.bonoKPI) {
+    const bonus = money2(baseRoutePay * 0.01)
+    if (bonus > 0) lineas.push({ serviceDate: hasta, location: 'All locations', lineType: 'Performance Bonus', routeHrs: '', qty: 1, baseRate: bonus, rural: '', otHrs: '', lineTotal: bonus, notes: 'Weekly performance bonus (1% — all KPIs met)' })
+  }
+
+  const conN = lineas.map((l, i) => ({ n: i + 1, ...l }))
+  const subtotal = money2(conN.reduce((a, l) => a + (Number(l.lineTotal) || 0), 0))
+  const adjustments = 0
+  const totalDue = money2(subtotal + adjustments)
+  const totalRutas = (rutas || []).filter((r) => r.estado === 'completada' && enRango(r)).length
+  return { lineas: conN, subtotal, adjustments, totalDue, baseRoutePay, totalRutas, routeHrs }
+}
+
+// Texto de la pestaña "Instructions" del template Flash Mile (para el .xlsx).
+export const FLASHMILE_INSTRUCCIONES = [
+  ['INVOICE INSTRUCTIONS'],
+  ['Flash Mile Logistics LLC  |  Provider invoicing requirements'],
+  [''],
+  ['1. HOW TO SUBMIT'],
+  ['Submit every invoice through the BILL accounting portal (bill.com) for reconciliation and approval.'],
+  ['Invoices sent by email, including to Accounting@Flash-Mile.com or Layla@Flash-Mile.com, are not accepted and will not be reviewed.'],
+  ['Convert the completed invoice to PDF before submitting. Keep the Excel file for your records; Flash Mile may request it during reconciliation.'],
+  [''],
+  ['2. INVOICE NUMBER AND FILE NAME'],
+  ['Invoice Number = company abbreviation in ALL CAPS + the invoice closing date (the Friday that ends the operating week) in DDMMMYYYY format.'],
+  ['Example: Expedited Freight Services, operating week ending Friday, 04 December 2026 = EFS-04DEC2026.'],
+  ['File name: use the Invoice Number, saved as PDF. Example: EFS-04DEC2026.pdf'],
+  [''],
+  ['3. INVOICING AND PAYMENT TERMS (MSA v6.0, Section 8 and Exhibit A, Section A.6)'],
+  ['Weekly invoices: one invoice per Service Week (Saturday through Friday), no later than five (5) business days after the Service Week.'],
+  ['Payment: Flash remits all undisputed amounts on a Net 30 basis, plus up to two (2) business days for banking. Select Net 14 only with a signed accelerated payment amendment.'],
+  ['Rates: invoice the rates in your executed agreement and rate confirmation. No premium, surcharge or adjustment applies unless authorized under Exhibit A or approved by Flash in writing.'],
+  [''],
+  ['4. LINE ITEM RULES'],
+  ['Each location operated during the operating week must have its own invoice line item. Do not combine stores, clubs, depots or fulfillment centers on one line.'],
+  ['Billable cancelled routes must have their own line (Line Type "Billable Cancelled Route"). Routes cancelled with 12+ hours notice are not compensable; under 12 hours are paid at base route rate only (no rural surcharge).'],
+  ['Partially completed routes: one line per route, Line Type "Partially Completed Route", QTY = completed share (e.g. 0.60 for 60%), state route and reason in Notes.'],
+  ['Dropped/abandoned routes and all other chargebacks: Line Type "Chargeback / Deduction", QTY 1, negative amount in Base Rate, identify route/date/location in Notes.'],
+  ['Location: "Store #1234 - City, ST" (Store / Club / Depot / FC, with # and number).'],
+  ['Route Hrs: 10, 8, 6, 4, 3 or 2 (whole numbers). Line Total = QTY x (Base Rate + Rural Surcharge) + Approved OT hours x OT rate.'],
+  [''],
+  ['5. OVERTIME (OT)'],
+  ['Only OT showing Approved or Partially Approved in the Flash Mile Provider OT Portal may be invoiced. OT is compensated at $30.00 per hour, prorated per minute, subject to approval.'],
+  [''],
+  ['6. QUESTIONS, CHARGEBACKS AND OFFSETS'],
+  ['Questions before invoicing: Accounting@Flash-Mile.com, Layla@Flash-Mile.com and Jon@Flash-Mile.com (questions only; emailed invoices are not accepted).'],
+]
+
 // Siembra inicial de almacenes (Salt Lake y Frisco) — solo si no existen.
 export async function sembrarAlmacenes() {
   const existentes = await cargar(COL.almacenes)

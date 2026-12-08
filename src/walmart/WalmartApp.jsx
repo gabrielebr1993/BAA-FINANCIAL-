@@ -49,7 +49,7 @@ import {
   ultimasSemanas, receivableNet30, acumuladoDriver,
   AGENDA_TURNOS, agendaTurnoInfo, idAgenda, planAgendaVacio, planNormalizado, coberturaDia, huecosAgenda, necesitaDeAlmacen,
   leerImagenRedimensionada, leerArchivoComoDataURL, suscribirDocs,
-  financieroRango, facturaDelPeriodo, facturaFlashMile, mesDe, primerDiaMes, ultimoDiaMes, sumarDias, nombreMes,
+  financieroRango, facturaDelPeriodo, facturaFlashMile, facturaFlashMileV2, fmtDMY, FLASHMILE_INSTRUCCIONES, mesDe, primerDiaMes, ultimoDiaMes, sumarDias, nombreMes,
   suscribirMiUsuarioWal, suscribirUsuariosWal, guardarUsuarioWal, borrarUsuarioWal, idUsuarioWal,
   suscribirPorDriver, suscribirMiFicha, suscribirAgendaSemanas,
   solicitarFastPay, suscribirSolicitudes, suscribirMisSolicitudes, atenderSolicitud,
@@ -5464,16 +5464,21 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
   const [bonoKPI, setBonoKPI] = useState(false)
   const [notas, setNotas] = useState('')
   const [incluirGoHome, setIncluirGoHome] = useState(true)
+  // Campos del template Flash Mile (editables al generar).
+  const [companyAbbrev, setCompanyAbbrev] = useState(tarifas?.companyAbbrev || 'BB')
+  const [netTerms, setNetTerms] = useState(tarifas?.netTerms || 'Net 30')
+  const [routeHrs, setRouteHrs] = useState(tarifas?.routeHrsDefault || 8)
+  const [invoiceDate, setInvoiceDate] = useState(hoyISO())
 
   const desde = modo === 'semana' ? lunesDe(fecha) : modo === 'mes' ? primerDiaMes(mes) : (d1 <= d2 ? d1 : d2)
   const hasta = modo === 'semana' ? domingoDe(fecha) : modo === 'mes' ? ultimoDiaMes(mes) : (d1 <= d2 ? d2 : d1)
   const periodo = modo === 'semana' ? desde : modo === 'mes' ? mes : `${desde}_${hasta}`
-  const prev = useMemo(() => facturaFlashMile(rutas, desde, hasta, almId, almacenes, { bonoKPI }), [rutas, desde, hasta, almId, almacenes, bonoKPI])
+  const prev = useMemo(() => facturaFlashMileV2(rutas, desde, hasta, almId, almacenes, { bonoKPI, routeHrs }), [rutas, desde, hasta, almId, almacenes, bonoKPI, routeHrs])
   const venceEl = sumarDias(hasta, 30)
   const almNombre = almId ? (almacenes.find((a) => a.id === almId)?.nombre || '') : 'Todos los almacenes'
-  // From (datos de facturación) desde la configuración.
-  const from = { nombre: tarifas?.fromNombre || 'Blue Box Logistic LLC', direccion: tarifas?.fromDireccion || '', email: tarifas?.fromEmail || '', telefono: tarifas?.fromTelefono || '' }
-  const billTo = 'Flash Mile Logistics LLC, 2626 Cole Ave, Suite 300, Dallas, TX 75204, Accounting@Flash-Mile.com'
+  // Provider (datos de facturación) desde la configuración.
+  const provider = { nombre: tarifas?.fromNombre || 'Blue Box Logistic LLC', abrev: companyAbbrev, email: tarifas?.fromEmail || '', telefono: tarifas?.fromTelefono || '', direccion: tarifas?.fromDireccion || '', ciudadZip: tarifas?.fromCiudadZip || '' }
+  const numeroFactura = `${(companyAbbrev || 'BB').toUpperCase()}-${fmtDMY(hasta, true)}`
   const fmtUS = (iso) => { try { const [y, m, d] = String(iso).split('-'); return `${m}/${d}/${y}` } catch { return iso } }
   // GO Home de la semana: rutas completadas marcadas como goHome. Se cuentan y
   // se resumen automáticamente en las Notes de la factura.
@@ -5488,23 +5493,26 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
   // Una línea de Notes por cada GO Home, con su FECHA (MM/DD/AAAA), tienda y driver.
   const notasGoHome = useMemo(() => goHomes.slice().sort((a, b) => String(a.fecha).localeCompare(String(b.fecha))).map((r) => `${fmtUS(r.fecha)}: GO Home — Store ${storeDe(r.almacenId) || '—'}${r.driverNombre ? ` (${r.driverNombre})` : ''}`), [goHomes, almacenes]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const construirFactura = () => {
+    const manualNotas = String(notas || '').split('\n').map((s) => s.trim()).filter(Boolean)
+    const notasArr = [...(incluirGoHome ? notasGoHome : []), ...manualNotas]
+    return {
+      numero: numeroFactura, formato: 'flashmile_v2', periodo, modo, mes: modo === 'mes' ? mes : '', desde, hasta,
+      almacenId: almId, almacenNombre: almNombre,
+      lineas: prev.lineas, subtotal: prev.subtotal, adjustments: prev.adjustments, totalDue: prev.totalDue, total: prev.totalDue,
+      baseRoutePay: prev.baseRoutePay, totalRutas: prev.totalRutas, routeHrs,
+      provider, netTerms, invoiceDate: fmtDMY(invoiceDate),
+      billTo: 'Flash Mile Logistics LLC, 2626 Cole Ave, Suite 308, Dallas, TX 75204',
+      bonoKPI, notas: notasArr, emitidaEn: hoyISO(), venceEl, estado: 'emitida', empresa: provider.nombre,
+    }
+  }
   const generar = async () => {
-    if (prev.total <= 0) { window.alert('No hay nada que facturar en ese período (rutas completadas, cancelaciones WMT-released u OT).'); return }
+    if (prev.totalDue <= 0) { window.alert('No hay nada que facturar en ese período (rutas completadas, cancelaciones WMT-released u OT).'); return }
     setGenerando(true)
     try {
-      // Número de factura formato Flash Mile: BB-AAAAMMDD (fecha fin del período).
-      const numero = `BB-${String(hasta).replace(/-/g, '')}`
-      const manualNotas = String(notas || '').split('\n').map((s) => s.trim()).filter(Boolean)
-      const notasArr = [...(incluirGoHome ? notasGoHome : []), ...manualNotas]
-      const data = {
-        numero, formato: 'flashmile', periodo, modo, mes: modo === 'mes' ? mes : '', desde, hasta,
-        almacenId: almId, almacenNombre: almNombre,
-        lineas: prev.lineas, total: prev.total, baseTotal: prev.baseTotal, totalRutas: prev.totalRutas,
-        from, billTo, invoiceDate: fmtUS(hoyISO()), terms: 'Net 30 + 2 processing days', currency: 'USD',
-        bonoKPI, notas: notasArr, emitidaEn: hoyISO(), venceEl, estado: 'emitida', empresa: from.nombre,
-      }
+      const data = construirFactura()
       const id = await guardar(COL.facturas, null, data)
-      await auditar('factura_generada', `${numero} · ${dinero(prev.total)} · ${periodo}`)
+      await auditar('factura_generada', `${data.numero} · ${dinero(prev.totalDue)} · ${periodo}`)
       walToast('Factura generada ✓', 'gold'); confeti()
       pdfFactura({ ...data, id })
     } finally { setGenerando(false) }
@@ -5528,12 +5536,25 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
         </div>
       </Card>
 
-      {/* Vista previa de la factura (formato Flash Mile) */}
+      {/* Vista previa de la factura (template Flash Mile oficial) */}
       <Card className="mb-4 p-4">
         <div className="mb-3 flex flex-wrap items-center gap-2">
-          <span className="text-sm font-bold text-brand-navy dark:text-slate-100">Vista previa · formato Flash Mile</span>
-          <span className="text-xs text-slate-400">BB-{String(hasta).replace(/-/g, '')} · vence {venceEl} (Net 30 + 2)</span>
-          <Boton variant="gold" className="ml-auto" disabled={generando || prev.total <= 0} onClick={generar}>{generando ? <Spinner /> : <><FileSpreadsheet size={15} /> Generar factura (PDF)</>}</Boton>
+          <span className="text-sm font-bold text-brand-navy dark:text-slate-100">Vista previa · template Flash Mile (BILL)</span>
+          <Badge color="navy">{numeroFactura}</Badge>
+          <span className="text-xs text-slate-400">Vence {venceEl}</span>
+          <div className="ml-auto flex gap-2">
+            <Boton variant="ghost" disabled={prev.totalDue <= 0} onClick={() => xlsxFacturaV2(construirFactura())}><FileSpreadsheet size={15} /> Excel</Boton>
+            <Boton variant="gold" disabled={generando || prev.totalDue <= 0} onClick={generar}>{generando ? <Spinner /> : <><FileText size={15} /> Generar factura (PDF)</>}</Boton>
+          </div>
+        </div>
+
+        {/* Campos del encabezado del template */}
+        <div className="mb-3 flex flex-wrap items-end gap-x-3 gap-y-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/50">
+          <F label="Abreviatura"><Input value={companyAbbrev} onChange={(e) => setCompanyAbbrev(e.target.value.toUpperCase())} className="w-24" /></F>
+          <F label="Net Terms"><Select value={netTerms} onChange={(e) => setNetTerms(e.target.value)}><option value="Net 30">Net 30</option><option value="Net 14">Net 14</option></Select></F>
+          <F label="Route Hrs (def.)"><Select value={routeHrs} onChange={(e) => setRouteHrs(Number(e.target.value))}>{[10, 8, 6, 4, 3, 2].map((h) => <option key={h} value={h}>{h}</option>)}</Select></F>
+          <F label="Invoice Date"><DateField value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} /></F>
+          <span className="pb-1.5 text-[11px] text-slate-400">Operating Week End (Fri): <b className="text-brand-navy dark:text-slate-100">{fmtDMY(hasta)}</b></span>
         </div>
 
         <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/50">
@@ -5546,11 +5567,11 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
         <div className="mb-3 grid gap-3 sm:grid-cols-2">
           <label className="flex items-start gap-2 rounded-lg border border-slate-200 p-2.5 text-sm dark:border-slate-700">
             <input type="checkbox" checked={bonoKPI} onChange={(e) => setBonoKPI(e.target.checked)} className="mt-0.5 accent-brand-gold" />
-            <span><b>Weekly Performance Bonus (1%)</b><span className="block text-[11px] text-slate-400">Marca solo si se cumplieron los 4 KPIs de la semana. Agrega 1% del Base Route Pay total.</span></span>
+            <span><b>Performance Bonus (1%)</b><span className="block text-[11px] text-slate-400">Marca solo si se cumplieron los KPIs de la semana. Agrega una línea de 1% del Base Route Pay.</span></span>
           </label>
           <div>
             <div className="mb-1 text-[11px] font-bold uppercase tracking-wide text-slate-400">Notes (una por línea)</div>
-            <textarea value={notas} onChange={(e) => setNotas(e.target.value)} rows={2} placeholder="10/08: Store 5820, 3 routes released by WMT after 2.5-hr standby" className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-800" />
+            <textarea value={notas} onChange={(e) => setNotas(e.target.value)} rows={2} placeholder="Store #5820: 3 routes released by WMT after 2.5-hr standby" className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-800" />
           </div>
         </div>
 
@@ -5558,14 +5579,32 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
           ? <Vacio icono={FileSpreadsheet}>Nada que facturar en este período. Necesitas rutas completadas (o cancelaciones marcadas <b>WMT-Released</b>) con su tienda y tarifa.</Vacio>
           : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[520px] text-sm">
-                <thead><tr className="bg-brand-navy text-[11px] uppercase tracking-wide text-white"><th className="px-2 py-1.5 text-left font-bold">#</th><th className="px-2 text-left font-bold">Description</th><th className="px-2 text-right font-bold">Qty</th><th className="px-2 text-right font-bold">Rate</th><th className="px-2 text-right font-bold">Amount</th></tr></thead>
-                <tbody>{prev.lineas.map((l) => <tr key={l.n} className="border-b border-slate-100 dark:border-slate-800"><td className="px-2 py-1.5 text-slate-400">{l.n}</td><td className="px-2 text-brand-navy dark:text-slate-100">{l.desc}</td><td className="px-2 text-right font-mono">{l.qty}</td><td className="px-2 text-right font-mono text-slate-500">{typeof l.rate === 'number' ? dinero(l.rate) : l.rate}</td><td className="px-2 text-right font-mono font-semibold">{dinero(l.amount)}</td></tr>)}</tbody>
-                <tfoot><tr className="border-t-2 border-brand-navy"><td className="px-2 py-2 font-extrabold text-brand-navy dark:text-slate-100" colSpan={4}>TOTAL OWED</td><td className="px-2 text-right font-mono text-base font-extrabold text-brand-navy dark:text-slate-100">{dinero(prev.total)}</td></tr></tfoot>
+              <table className="w-full min-w-[760px] text-xs">
+                <thead><tr className="bg-brand-navy text-[10px] uppercase tracking-wide text-white">
+                  <th className="px-1.5 py-1.5 text-left font-bold">#</th><th className="px-1.5 text-left font-bold">Service date</th><th className="px-1.5 text-left font-bold">Location</th><th className="px-1.5 text-left font-bold">Line type</th><th className="px-1.5 text-right font-bold">Hrs</th><th className="px-1.5 text-right font-bold">Qty</th><th className="px-1.5 text-right font-bold">Base</th><th className="px-1.5 text-right font-bold">Rural</th><th className="px-1.5 text-right font-bold">OT h</th><th className="px-1.5 text-right font-bold">Line total</th><th className="px-1.5 text-left font-bold">Notes</th>
+                </tr></thead>
+                <tbody>{prev.lineas.map((l) => <tr key={l.n} className="border-b border-slate-100 dark:border-slate-800">
+                  <td className="px-1.5 py-1 text-slate-400">{l.n}</td>
+                  <td className="px-1.5 whitespace-nowrap font-mono text-slate-500">{fmtDMY(l.serviceDate)}</td>
+                  <td className="px-1.5 text-brand-navy dark:text-slate-100">{l.location}</td>
+                  <td className="px-1.5 text-slate-500">{l.lineType}</td>
+                  <td className="px-1.5 text-right">{l.routeHrs}</td>
+                  <td className="px-1.5 text-right font-mono">{l.qty}</td>
+                  <td className="px-1.5 text-right font-mono text-slate-500">{l.baseRate === '' ? '' : dinero(l.baseRate)}</td>
+                  <td className="px-1.5 text-right font-mono text-slate-500">{l.rural === '' ? '' : dinero(l.rural)}</td>
+                  <td className="px-1.5 text-right font-mono text-slate-400">{l.otHrs === '' ? '' : l.otHrs}</td>
+                  <td className={`px-1.5 text-right font-mono font-semibold ${Number(l.lineTotal) < 0 ? 'text-rose-500' : ''}`}>{dinero(l.lineTotal)}</td>
+                  <td className="px-1.5 text-[11px] text-slate-400">{l.notes}</td>
+                </tr>)}</tbody>
+                <tfoot>
+                  <tr className="border-t border-slate-200"><td className="px-1.5 py-1 text-right font-semibold text-slate-500" colSpan={9}>SUBTOTAL</td><td className="px-1.5 text-right font-mono font-semibold">{dinero(prev.subtotal)}</td><td /></tr>
+                  <tr><td className="px-1.5 text-right text-slate-500" colSpan={9}>ADJUSTMENTS</td><td className="px-1.5 text-right font-mono">{dinero(prev.adjustments)}</td><td /></tr>
+                  <tr className="border-t-2 border-brand-navy"><td className="px-1.5 py-2 text-right font-extrabold text-brand-navy dark:text-slate-100" colSpan={9}>TOTAL DUE</td><td className="px-1.5 text-right font-mono text-sm font-extrabold text-brand-navy dark:text-slate-100">{dinero(prev.totalDue)}</td><td /></tr>
+                </tfoot>
               </table>
             </div>
           )}
-        <p className="mt-2 text-[11px] text-slate-400">Bill to: Flash Mile Logistics LLC · From: {from.nombre}{from.direccion ? '' : ' — ⚠ completa tu dirección en Configuración → Datos de facturación'}</p>
+        <p className="mt-2 text-[11px] text-slate-400">Provider: {provider.nombre} ({provider.abrev}){provider.direccion ? '' : ' — ⚠ completa dirección/teléfono en Configuración → Datos de facturación'}. Se sube por el portal <b>BILL</b> (PDF). El Excel trae las pestañas Invoice + Instructions.</p>
       </Card>
 
       <div className="mb-2 text-sm font-bold text-brand-navy dark:text-slate-100">Facturas emitidas</div>
@@ -5579,11 +5618,12 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
               <span className="font-mono font-bold text-brand-navy dark:text-slate-100">{f.numero}</span>
               <Badge color="slate">{f.mes ? nombreMes(f.mes) : `${f.desde} → ${f.hasta}`}</Badge>
               <span className="text-xs text-slate-400">{f.almacenNombre}</span>
-              <span className="font-mono font-semibold">{dinero(f.total)}</span>
+              <span className="font-mono font-semibold">{dinero(f.totalDue != null ? f.totalDue : f.total)}</span>
               <Badge color={f.estado === 'cobrada' ? 'green' : vencida ? 'red' : 'gold'}>{f.estado === 'cobrada' ? 'Cobrada' : vencida ? 'Vencida' : 'Emitida'}</Badge>
               <span className="text-xs text-slate-400">vence {f.venceEl}</span>
               <div className="ml-auto flex gap-3 text-xs">
                 <button className="font-semibold text-brand-gold hover:underline" onClick={() => pdfFactura(f)}>PDF</button>
+                {f.formato === 'flashmile_v2' && <button className="font-semibold text-emerald-700 hover:underline dark:text-emerald-400" onClick={() => xlsxFacturaV2(f)}>Excel</button>}
                 <button className="font-semibold text-brand-steel hover:text-brand-navy hover:underline dark:hover:text-white" onClick={() => setEditarFactura(f)}>editar</button>
                 {f.estado !== 'cobrada'
                   ? <button className="font-semibold text-emerald-600 hover:underline" onClick={() => marcar(f, 'cobrada')}>marcar cobrada</button>
@@ -5603,29 +5643,40 @@ function TabFacturas({ rutas, almacenes, facturas, tarifas }) {
 // ── EDITAR FACTURA (cualquier estado) ────────────────────────────────────────
 // Permite corregir número, fechas, estado, bill-to, notas, líneas y total de una
 // factura ya generada, sin importar si está Emitida, Cobrada o Vencida.
+const FM_LINE_TYPES = ['Completed Route', 'Partially Completed Route', 'Billable Cancelled Route', 'Performance Bonus', 'Toll Reimbursement', 'Other Approved Reimbursable', 'Chargeback / Deduction']
 function FacturaEditor({ factura, onCerrar }) {
+  const v2 = factura.formato === 'flashmile_v2'
   const [f, setF] = useState(() => ({
     numero: '', estado: 'emitida', invoiceDate: '', emitidaEn: hoyISO(), venceEl: '', desde: '', hasta: '',
-    almacenNombre: '', billTo: '', total: 0, lineas: [], ...factura,
+    almacenNombre: '', billTo: '', total: 0, adjustments: 0, netTerms: 'Net 30', lineas: [], ...factura,
     notasText: Array.isArray(factura.notas) ? factura.notas.join('\n') : (factura.notas || ''),
   }))
   const [guardando, setGuardando] = useState(false)
   const [err, setErr] = useState('')
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }))
   const setLinea = (i, k, v) => setF((x) => ({ ...x, lineas: x.lineas.map((l, j) => (j === i ? { ...l, [k]: v } : l)) }))
-  const addLinea = () => setF((x) => ({ ...x, lineas: [...(x.lineas || []), { n: (x.lineas?.length || 0) + 1, desc: '', qty: 1, rate: 0, amount: 0 }] }))
+  const addLinea = () => setF((x) => ({ ...x, lineas: [...(x.lineas || []), v2 ? { serviceDate: x.hasta || '', location: '', lineType: 'Completed Route', routeHrs: x.routeHrs || 8, qty: 1, baseRate: 0, rural: '', otHrs: '', lineTotal: 0, notes: '' } : { desc: '', qty: 1, rate: 0, amount: 0 }] }))
   const delLinea = (i) => setF((x) => ({ ...x, lineas: x.lineas.filter((_, j) => j !== i) }))
+  const calcLT = (l) => money2((Number(l.qty) || 0) * ((Number(l.baseRate) || 0) + (Number(l.rural) || 0)) + (Number(l.otHrs) || 0) * 30)
+  const subtotalV2 = money2((f.lineas || []).reduce((a, l) => a + calcLT(l), 0))
+  const totalDueV2 = money2(subtotalV2 + (Number(f.adjustments) || 0))
   const sumaLineas = money2((f.lineas || []).reduce((a, l) => a + (Number(l.amount) || 0), 0))
   const salvar = async (descargar) => {
     if (!String(f.numero).trim()) { setErr('La factura necesita un número.'); return }
     setGuardando(true); setErr('')
     try {
       const notasArr = String(f.notasText || '').split('\n').map((s) => s.trim()).filter(Boolean)
-      const lineas = (f.lineas || []).map((l, i) => ({ n: i + 1, desc: l.desc, qty: l.qty, rate: (l.rate !== '' && l.rate != null && !isNaN(Number(l.rate))) ? Number(l.rate) : l.rate, amount: money2(l.amount) }))
-      const patch = {
-        numero: String(f.numero).trim(), estado: f.estado, invoiceDate: f.invoiceDate, emitidaEn: f.emitidaEn, venceEl: f.venceEl,
-        desde: f.desde, hasta: f.hasta, almacenNombre: f.almacenNombre, billTo: f.billTo,
-        notas: notasArr, lineas, total: money2(f.total),
+      let patch
+      if (v2) {
+        const lineas = (f.lineas || []).map((l, i) => ({ n: i + 1, serviceDate: l.serviceDate || '', location: l.location || '', lineType: l.lineType || 'Completed Route', routeHrs: l.routeHrs ?? '', qty: (Number(l.qty) || 0), baseRate: (l.baseRate === '' ? '' : money2(l.baseRate)), rural: (l.rural === '' || l.rural == null ? '' : money2(l.rural)), otHrs: (l.otHrs === '' || l.otHrs == null ? '' : Number(l.otHrs)), lineTotal: calcLT(l), notes: l.notes || '' }))
+        patch = {
+          numero: String(f.numero).trim(), estado: f.estado, invoiceDate: f.invoiceDate, emitidaEn: f.emitidaEn, venceEl: f.venceEl,
+          desde: f.desde, hasta: f.hasta, almacenNombre: f.almacenNombre, netTerms: f.netTerms,
+          notas: notasArr, lineas, subtotal: subtotalV2, adjustments: money2(f.adjustments), totalDue: totalDueV2, total: totalDueV2,
+        }
+      } else {
+        const lineas = (f.lineas || []).map((l, i) => ({ n: i + 1, desc: l.desc, qty: l.qty, rate: (l.rate !== '' && l.rate != null && !isNaN(Number(l.rate))) ? Number(l.rate) : l.rate, amount: money2(l.amount) }))
+        patch = { numero: String(f.numero).trim(), estado: f.estado, invoiceDate: f.invoiceDate, emitidaEn: f.emitidaEn, venceEl: f.venceEl, desde: f.desde, hasta: f.hasta, almacenNombre: f.almacenNombre, billTo: f.billTo, notas: notasArr, lineas, total: money2(f.total) }
       }
       await guardar(COL.facturas, factura.id, patch)
       await auditar('factura_editada', `${patch.numero} · ${dinero(patch.total)} · estado ${patch.estado}`)
@@ -5635,16 +5686,16 @@ function FacturaEditor({ factura, onCerrar }) {
     } catch (e) { setErr('No se pudo guardar: ' + (e.message || e)) } finally { setGuardando(false) }
   }
   return (
-    <Modal titulo={`Editar factura ${factura.numero || ''}`} onCerrar={onCerrar} ancho="max-w-3xl">
+    <Modal titulo={`Editar factura ${factura.numero || ''}`} onCerrar={onCerrar} ancho="max-w-4xl">
       <Grid>
         <F label="Número"><Input value={f.numero} onChange={(e) => set('numero', e.target.value)} /></F>
         <F label="Estado"><Select value={f.estado} onChange={(e) => set('estado', e.target.value)}><option value="emitida">Emitida</option><option value="cobrada">Cobrada</option></Select></F>
-        <F label="Fecha de emisión (texto PDF)"><Input value={f.invoiceDate} onChange={(e) => set('invoiceDate', e.target.value)} placeholder="MM/DD/AAAA" /></F>
+        <F label="Invoice Date (texto PDF)"><Input value={f.invoiceDate} onChange={(e) => set('invoiceDate', e.target.value)} placeholder={v2 ? '08Dec2026' : 'MM/DD/AAAA'} /></F>
+        {v2 && <F label="Net Terms"><Select value={f.netTerms} onChange={(e) => set('netTerms', e.target.value)}><option value="Net 30">Net 30</option><option value="Net 14">Net 14</option></Select></F>}
         <F label="Emitida en"><DateField value={f.emitidaEn} onChange={(e) => set('emitidaEn', e.target.value)} /></F>
         <F label="Vence el"><DateField value={f.venceEl} onChange={(e) => set('venceEl', e.target.value)} /></F>
-        <F label="Almacén (texto)"><Input value={f.almacenNombre} onChange={(e) => set('almacenNombre', e.target.value)} /></F>
+        <F label="Operating Week End / hasta"><DateField value={f.hasta} onChange={(e) => set('hasta', e.target.value)} /></F>
         <F label="Período desde"><DateField value={f.desde} onChange={(e) => set('desde', e.target.value)} /></F>
-        <F label="Período hasta"><DateField value={f.hasta} onChange={(e) => set('hasta', e.target.value)} /></F>
       </Grid>
       <div className="mt-3">
         <div className="mb-1 flex items-center justify-between">
@@ -5652,32 +5703,66 @@ function FacturaEditor({ factura, onCerrar }) {
           <button type="button" onClick={addLinea} className="inline-flex items-center gap-1 text-xs font-semibold text-brand-gold hover:underline"><Plus size={13} /> Agregar línea</button>
         </div>
         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-          <table className="w-full min-w-[560px] text-sm">
-            <thead><tr className="bg-slate-50 text-[10px] uppercase text-slate-500 dark:bg-slate-800/60"><th className="px-2 py-1.5 text-left">#</th><th className="px-2 text-left">Description</th><th className="px-2 text-right">Qty</th><th className="px-2 text-right">Rate</th><th className="px-2 text-right">Amount</th><th className="px-2"></th></tr></thead>
-            <tbody>
-              {(f.lineas || []).length === 0 && <tr><td colSpan={6} className="px-3 py-3 text-center text-xs text-slate-400">Sin líneas. Agrega una.</td></tr>}
-              {(f.lineas || []).map((l, i) => (
-                <tr key={i} className="border-t border-slate-100 dark:border-slate-700/50">
-                  <td className="px-2 py-1 text-slate-400">{i + 1}</td>
-                  <td className="px-2 py-1"><Input value={l.desc || ''} onChange={(e) => setLinea(i, 'desc', e.target.value)} className="min-w-[160px]" /></td>
-                  <td className="px-2 py-1"><Input value={l.qty ?? ''} onChange={(e) => setLinea(i, 'qty', e.target.value)} className="w-16 text-right" /></td>
-                  <td className="px-2 py-1"><Input value={l.rate ?? ''} onChange={(e) => setLinea(i, 'rate', e.target.value)} className="w-20 text-right" /></td>
-                  <td className="px-2 py-1"><Input type="number" value={l.amount ?? ''} onChange={(e) => setLinea(i, 'amount', e.target.value)} className="w-24 text-right font-mono" /></td>
-                  <td className="px-2 py-1 text-right"><button type="button" onClick={() => delLinea(i)} className="text-rose-400 hover:text-rose-600"><Trash2 size={14} /></button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          {v2 ? (
+            <table className="w-full min-w-[840px] text-xs">
+              <thead><tr className="bg-slate-50 text-[9px] uppercase text-slate-500 dark:bg-slate-800/60"><th className="px-1.5 py-1.5 text-left">Service date</th><th className="px-1.5 text-left">Location</th><th className="px-1.5 text-left">Line type</th><th className="px-1.5 text-right">Hrs</th><th className="px-1.5 text-right">Qty</th><th className="px-1.5 text-right">Base</th><th className="px-1.5 text-right">Rural</th><th className="px-1.5 text-right">OT h</th><th className="px-1.5 text-right">Total</th><th className="px-1.5 text-left">Notes</th><th className="px-1.5"></th></tr></thead>
+              <tbody>
+                {(f.lineas || []).length === 0 && <tr><td colSpan={11} className="px-3 py-3 text-center text-xs text-slate-400">Sin líneas. Agrega una.</td></tr>}
+                {(f.lineas || []).map((l, i) => (
+                  <tr key={i} className="border-t border-slate-100 dark:border-slate-700/50">
+                    <td className="px-1 py-1"><Input value={l.serviceDate || ''} onChange={(e) => setLinea(i, 'serviceDate', e.target.value)} placeholder="2026-11-28" className="w-28" /></td>
+                    <td className="px-1 py-1"><Input value={l.location || ''} onChange={(e) => setLinea(i, 'location', e.target.value)} className="min-w-[150px]" /></td>
+                    <td className="px-1 py-1"><Select value={l.lineType || 'Completed Route'} onChange={(e) => setLinea(i, 'lineType', e.target.value)} className="min-w-[150px]">{FM_LINE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}</Select></td>
+                    <td className="px-1 py-1"><Input value={l.routeHrs ?? ''} onChange={(e) => setLinea(i, 'routeHrs', e.target.value)} className="w-12 text-right" /></td>
+                    <td className="px-1 py-1"><Input value={l.qty ?? ''} onChange={(e) => setLinea(i, 'qty', e.target.value)} className="w-14 text-right" /></td>
+                    <td className="px-1 py-1"><Input value={l.baseRate ?? ''} onChange={(e) => setLinea(i, 'baseRate', e.target.value)} className="w-20 text-right" /></td>
+                    <td className="px-1 py-1"><Input value={l.rural ?? ''} onChange={(e) => setLinea(i, 'rural', e.target.value)} className="w-16 text-right" /></td>
+                    <td className="px-1 py-1"><Input value={l.otHrs ?? ''} onChange={(e) => setLinea(i, 'otHrs', e.target.value)} className="w-12 text-right" /></td>
+                    <td className="px-1.5 py-1 text-right font-mono font-semibold">{dinero(calcLT(l))}</td>
+                    <td className="px-1 py-1"><Input value={l.notes || ''} onChange={(e) => setLinea(i, 'notes', e.target.value)} className="min-w-[120px]" /></td>
+                    <td className="px-1 py-1 text-right"><button type="button" onClick={() => delLinea(i)} className="text-rose-400 hover:text-rose-600"><Trash2 size={14} /></button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full min-w-[560px] text-sm">
+              <thead><tr className="bg-slate-50 text-[10px] uppercase text-slate-500 dark:bg-slate-800/60"><th className="px-2 py-1.5 text-left">#</th><th className="px-2 text-left">Description</th><th className="px-2 text-right">Qty</th><th className="px-2 text-right">Rate</th><th className="px-2 text-right">Amount</th><th className="px-2"></th></tr></thead>
+              <tbody>
+                {(f.lineas || []).length === 0 && <tr><td colSpan={6} className="px-3 py-3 text-center text-xs text-slate-400">Sin líneas. Agrega una.</td></tr>}
+                {(f.lineas || []).map((l, i) => (
+                  <tr key={i} className="border-t border-slate-100 dark:border-slate-700/50">
+                    <td className="px-2 py-1 text-slate-400">{i + 1}</td>
+                    <td className="px-2 py-1"><Input value={l.desc || ''} onChange={(e) => setLinea(i, 'desc', e.target.value)} className="min-w-[160px]" /></td>
+                    <td className="px-2 py-1"><Input value={l.qty ?? ''} onChange={(e) => setLinea(i, 'qty', e.target.value)} className="w-16 text-right" /></td>
+                    <td className="px-2 py-1"><Input value={l.rate ?? ''} onChange={(e) => setLinea(i, 'rate', e.target.value)} className="w-20 text-right" /></td>
+                    <td className="px-2 py-1"><Input type="number" value={l.amount ?? ''} onChange={(e) => setLinea(i, 'amount', e.target.value)} className="w-24 text-right font-mono" /></td>
+                    <td className="px-2 py-1 text-right"><button type="button" onClick={() => delLinea(i)} className="text-rose-400 hover:text-rose-600"><Trash2 size={14} /></button></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <F label="TOTAL"><Input type="number" value={f.total} onChange={(e) => set('total', e.target.value)} className="w-32 font-mono font-bold" /></F>
-          <button type="button" onClick={() => set('total', sumaLineas)} className="mb-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-500 hover:text-brand-navy dark:border-slate-700">= suma de líneas ({dinero(sumaLineas)})</button>
-          {money2(f.total) !== sumaLineas && <span className="mb-1 text-[11px] text-amber-600">⚠ el total no coincide con la suma de líneas</span>}
+        {v2 ? (
+          <div className="mt-2 flex flex-wrap items-end justify-end gap-3">
+            <div className="text-right text-xs text-slate-500">Subtotal <b className="font-mono text-brand-navy dark:text-slate-100">{dinero(subtotalV2)}</b></div>
+            <F label="Adjustments"><Input type="number" value={f.adjustments} onChange={(e) => set('adjustments', e.target.value)} className="w-28 text-right font-mono" /></F>
+            <div className="pb-1.5 text-right text-sm">Total Due <b className="font-mono text-brand-navy dark:text-slate-100">{dinero(totalDueV2)}</b></div>
+          </div>
+        ) : (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <F label="TOTAL"><Input type="number" value={f.total} onChange={(e) => set('total', e.target.value)} className="w-32 font-mono font-bold" /></F>
+            <button type="button" onClick={() => set('total', sumaLineas)} className="mb-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-500 hover:text-brand-navy dark:border-slate-700">= suma de líneas ({dinero(sumaLineas)})</button>
+            {money2(f.total) !== sumaLineas && <span className="mb-1 text-[11px] text-amber-600">⚠ el total no coincide con la suma de líneas</span>}
+          </div>
+        )}
+      </div>
+      {!v2 && (
+        <div className="mt-3">
+          <F label="Bill to"><textarea value={f.billTo || ''} onChange={(e) => set('billTo', e.target.value)} rows={2} className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-800" /></F>
         </div>
-      </div>
-      <div className="mt-3">
-        <F label="Bill to"><textarea value={f.billTo || ''} onChange={(e) => set('billTo', e.target.value)} rows={2} className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-800" /></F>
-      </div>
+      )}
       <div className="mt-3">
         <div className="mb-1 text-[11px] font-bold uppercase text-slate-400">Notes (una por línea)</div>
         <textarea value={f.notasText} onChange={(e) => set('notasText', e.target.value)} rows={3} className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs dark:border-slate-700 dark:bg-slate-800" />
@@ -5688,7 +5773,7 @@ function FacturaEditor({ factura, onCerrar }) {
         <Boton variant="ghost" disabled={guardando} onClick={() => salvar(true)}>Guardar y descargar PDF</Boton>
         <Boton variant="ghost" onClick={onCerrar}>Cancelar</Boton>
       </div>
-      <p className="mt-2 text-[11px] text-slate-400">Puedes editar la factura en cualquier estado. Los cambios se reflejan en el PDF y quedan registrados en auditoría.</p>
+      <p className="mt-2 text-[11px] text-slate-400">Puedes editar la factura en cualquier estado. {v2 ? 'El Line Total y el Total Due se recalculan solos.' : ''} Los cambios se reflejan en el PDF y quedan en auditoría.</p>
     </Modal>
   )
 }
@@ -5719,7 +5804,144 @@ function dibujarLogoBlueBox(doc, x, y, w) {
 
 // Factura en el FORMATO FLASH MILE (requisito del cliente). Las facturas
 // antiguas (sin formato) caen al PDF anterior, pdfFacturaLegacy.
+// PDF del template oficial Flash Mile (Delivery Service Provider Invoice).
+async function pdfFacturaV2(f) {
+  const jsPDF = await cargarJsPDF()
+  const doc = new jsPDF({ unit: 'pt', format: 'letter' })
+  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 36
+  const NAVY = [23, 48, 77], INK = [28, 39, 51], SUB = [100, 116, 139], LN = [203, 213, 225], RED = [185, 28, 28]
+  const mny = (n) => { const v = money2(n); const s = `$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`; return v < 0 ? `(${s})` : s }
+  const num = String(f.numero || '')
+  const p = f.provider || {}
+  const colL = M, colR = W / 2 + 10, detW = W - M - colR
+  let y = 46
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(15); doc.setTextColor(...NAVY)
+  doc.text('DELIVERY SERVICE PROVIDER INVOICE', W / 2, y, { align: 'center' }); y += 14
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...SUB)
+  doc.text('Flash Mile Logistics LLC   |   Carrier Payables', W / 2, y, { align: 'center' }); y += 11
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...NAVY)
+  doc.text('Submit through the BILL accounting portal only', W / 2, y, { align: 'center' }); y += 10
+  doc.setDrawColor(...NAVY); doc.setLineWidth(2.2); doc.line(M, y, W - M, y); doc.setLineWidth(1); y += 20
+
+  const label = (t, x, yy, w) => { doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...NAVY); doc.text(t, x, yy); doc.setDrawColor(...LN); doc.line(x, yy + 3, x + w, yy + 3) }
+  const kv = (k, v, x, yy, wv) => { doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(...SUB); doc.text(k, x, yy); doc.setFont('helvetica', 'bold'); doc.setTextColor(...INK); doc.text(String(v || ''), x + wv, yy, { align: 'right' }) }
+  let yL = y, yR = y
+  label('BILL TO', colL, yL, W / 2 - M - 10); yL += 14
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(...INK); doc.text('Flash Mile Logistics LLC', colL, yL); yL += 12
+  doc.setFont('helvetica', 'normal'); doc.setTextColor(...SUB); doc.setFontSize(9)
+  doc.text('2626 Cole Ave, Suite 308', colL, yL); yL += 11; doc.text('Dallas, TX 75204', colL, yL); yL += 11
+  label('INVOICE DETAILS', colR, yR, detW); yR += 14
+  kv('Invoice Number', num, colR, yR, detW); yR += 13
+  kv('Operating Week End (Fri)', fmtDMY(f.hasta), colR, yR, detW); yR += 13
+  kv('Invoice Date', f.invoiceDate || '', colR, yR, detW); yR += 13
+  kv('Agreed Net Terms', f.netTerms || 'Net 30', colR, yR, detW); yR += 13
+  y = Math.max(yL, yR) + 10
+
+  let yL2 = y, yR2 = y
+  label('PROVIDER', colL, yL2, W / 2 - M - 10); yL2 += 14
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.setTextColor(...INK); doc.text(String(p.nombre || '—'), colL, yL2); yL2 += 12
+  doc.setFont('helvetica', 'normal'); doc.setTextColor(...SUB); doc.setFontSize(9)
+  doc.text(`Abbrev: ${p.abrev || ''}`, colL, yL2); yL2 += 11
+  if (p.email) { doc.text(String(p.email), colL, yL2); yL2 += 11 }
+  label(' ', colR, yR2, detW); yR2 += 14
+  if (p.direccion) { kv('Street Address', p.direccion, colR, yR2, detW); yR2 += 13 }
+  if (p.ciudadZip) { kv('City, State, ZIP', p.ciudadZip, colR, yR2, detW); yR2 += 13 }
+  if (p.telefono) { kv('Phone', p.telefono, colR, yR2, detW); yR2 += 13 }
+  y = Math.max(yL2, yR2) + 12
+
+  const cols = [
+    { k: 'n', l: '#', w: 16, a: 'left' },
+    { k: 'serviceDate', l: 'SERVICE DATE', w: 52, a: 'left', fmt: (v) => fmtDMY(v) },
+    { k: 'location', l: 'LOCATION', w: 104, a: 'left', wrap: true },
+    { k: 'lineType', l: 'LINE TYPE', w: 74, a: 'left', wrap: true },
+    { k: 'routeHrs', l: 'HRS', w: 24, a: 'right' },
+    { k: 'qty', l: 'QTY', w: 26, a: 'right' },
+    { k: 'baseRate', l: 'BASE', w: 46, a: 'right', money: true },
+    { k: 'rural', l: 'RURAL', w: 40, a: 'right', money: true },
+    { k: 'otHrs', l: 'OT H', w: 28, a: 'right' },
+    { k: 'lineTotal', l: 'TOTAL', w: 52, a: 'right', money: true },
+    { k: 'notes', l: 'NOTES', w: 0, a: 'left', wrap: true },
+  ]
+  cols[cols.length - 1].w = (W - 2 * M) - cols.reduce((a, c) => a + c.w, 0)
+  let cx = M; for (const c of cols) { c.x = cx; cx += c.w }
+  const cellText = (c, val) => { if (c.money && val !== '' && val != null) return mny(val); if (c.fmt) return c.fmt(val); return (val === '' || val == null) ? '' : String(val) }
+  const drawHead = () => { doc.setFillColor(...NAVY); doc.rect(M, y, W - 2 * M, 16, 'F'); doc.setTextColor(255, 255, 255); doc.setFont('helvetica', 'bold'); doc.setFontSize(6.8); for (const c of cols) { const tx = c.a === 'right' ? c.x + c.w - 3 : c.x + 3; doc.text(c.l, tx, y + 10.5, { align: c.a === 'right' ? 'right' : 'left' }) } y += 16 }
+  drawHead(); doc.setFontSize(7.4)
+  for (const l of (f.lineas || [])) {
+    const wraps = {}; let maxLines = 1
+    for (const c of cols) { if (c.wrap) { const ls = doc.splitTextToSize(cellText(c, l[c.k]), c.w - 5); wraps[c.k] = ls; maxLines = Math.max(maxLines, ls.length) } }
+    const rowH = Math.max(15, maxLines * 8.5 + 5)
+    if (y + rowH > H - 120) { doc.addPage(); y = 46; drawHead(); doc.setFontSize(7.4) }
+    const neg = Number(l.lineTotal) < 0
+    for (const c of cols) {
+      doc.setFont('helvetica', 'normal'); doc.setTextColor(...((neg && (c.k === 'lineTotal' || c.k === 'baseRate')) ? RED : INK))
+      const tx = c.a === 'right' ? c.x + c.w - 3 : c.x + 3
+      doc.text(c.wrap ? (wraps[c.k] || ['']) : cellText(c, l[c.k]), tx, y + 10, { align: c.a === 'right' ? 'right' : 'left' })
+    }
+    doc.setDrawColor(...LN); doc.line(M, y + rowH, W - M, y + rowH); y += rowH
+  }
+  y += 8; const tbX = W - M - 200, tbW = 200
+  const totRow = (k, v, big) => { doc.setDrawColor(...(big ? NAVY : LN)); doc.setLineWidth(big ? 1.6 : 0.8); doc.line(tbX, y, tbX + tbW, y); doc.setLineWidth(1); y += 4; doc.setFont('helvetica', big ? 'bold' : 'normal'); doc.setFontSize(big ? 11 : 9.5); doc.setTextColor(...(big ? NAVY : INK)); doc.text(k, tbX, y + 9); doc.text(mny(v), tbX + tbW, y + 9, { align: 'right' }); y += big ? 16 : 13 }
+  totRow('SUBTOTAL', f.subtotal != null ? f.subtotal : f.total)
+  totRow('ADJUSTMENTS', f.adjustments || 0)
+  totRow('TOTAL DUE', f.totalDue != null ? f.totalDue : f.total, true)
+
+  const notas = (f.notas || []).filter(Boolean)
+  y += 14; if (y > H - 90) { doc.addPage(); y = 46 }
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...NAVY); doc.text('NOTES TO FLASH MILE CARRIER PAYABLES', M, y); doc.setDrawColor(...LN); doc.line(M, y + 3, W - M, y + 3); y += 14
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(...SUB)
+  if (notas.length) { for (const nt of notas) { const ls = doc.splitTextToSize('•  ' + nt, W - 2 * M - 6); if (y + ls.length * 11 > H - 50) { doc.addPage(); y = 46 } doc.text(ls, M + 2, y + 2); y += ls.length * 11 + 2 } }
+  else { doc.text('—', M + 2, y + 2) }
+  doc.setFont('helvetica', 'italic'); doc.setFontSize(9); doc.setTextColor(...NAVY)
+  doc.text('Every Package. Every Time.', W / 2, H - 34, { align: 'center' })
+  doc.save(`${num || 'invoice'}.pdf`)
+}
+
+// Excel (.xlsx) del template Flash Mile: pestañas Invoice + Instructions.
+async function xlsxFacturaV2(f) {
+  const XLSX = await import('xlsx')
+  const p = f.provider || {}
+  const inv = [
+    ['DELIVERY SERVICE PROVIDER INVOICE'],
+    ['Flash Mile Logistics LLC  |  Carrier Payables'],
+    ['Submit through the BILL accounting portal only'],
+    [],
+    ['BILL TO', '', '', 'INVOICE DETAILS'],
+    ['Flash Mile Logistics LLC', '', '', 'Invoice Number', f.numero || ''],
+    ['2626 Cole Ave, Suite 308', '', '', 'Operating Week End (Fri)', fmtDMY(f.hasta)],
+    ['Dallas, TX 75204', '', '', 'Invoice Date', f.invoiceDate || ''],
+    ['', '', '', 'Agreed Net Terms', f.netTerms || 'Net 30'],
+    [],
+    ['PROVIDER'],
+    ['Legal Company Name', p.nombre || '', '', 'Street Address', p.direccion || ''],
+    ['Company Abbreviation', p.abrev || '', '', 'City, State, ZIP', p.ciudadZip || ''],
+    ['Billing Contact Email', p.email || '', '', 'Billing Contact Phone', p.telefono || ''],
+    [],
+    ['LINE', 'SERVICE DATE', 'LOCATION', 'LINE TYPE', 'ROUTE HRS', 'QTY', 'BASE RATE', 'RURAL SURCHARGE', 'APPROVED OT HRS', 'LINE TOTAL', 'NOTES'],
+    ...(f.lineas || []).map((l) => [l.n, fmtDMY(l.serviceDate), l.location, l.lineType, l.routeHrs, l.qty, l.baseRate, l.rural, l.otHrs, l.lineTotal, l.notes]),
+    [],
+    ['', '', '', '', '', '', '', '', '', 'SUBTOTAL', f.subtotal != null ? f.subtotal : f.total],
+    ['', '', '', '', '', '', '', '', '', 'ADJUSTMENTS', f.adjustments || 0],
+    ['', '', '', '', '', '', '', '', '', 'TOTAL DUE', f.totalDue != null ? f.totalDue : f.total],
+    [],
+    ['NOTES TO FLASH MILE CARRIER PAYABLES'],
+    ...((f.notas || []).filter(Boolean).map((n) => [n])),
+    [],
+    ['Every Package. Every Time.'],
+  ]
+  const wsInv = XLSX.utils.aoa_to_sheet(inv)
+  wsInv['!cols'] = [{ wch: 6 }, { wch: 13 }, { wch: 30 }, { wch: 22 }, { wch: 9 }, { wch: 6 }, { wch: 11 }, { wch: 14 }, { wch: 14 }, { wch: 12 }, { wch: 34 }]
+  const wsIns = XLSX.utils.aoa_to_sheet(FLASHMILE_INSTRUCCIONES)
+  wsIns['!cols'] = [{ wch: 120 }]
+  const wb = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(wb, wsInv, 'Invoice')
+  XLSX.utils.book_append_sheet(wb, wsIns, 'Instructions')
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' })
+  descargarArchivo(`${f.numero || 'invoice'}.xlsx`, new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }))
+}
+
 async function pdfFactura(f) {
+  if (f.formato === 'flashmile_v2') return pdfFacturaV2(f)
   if (f.formato !== 'flashmile') return pdfFacturaLegacy(f)
   const jsPDF = await cargarJsPDF()
   const doc = new jsPDF({ unit: 'pt', format: 'letter' })
