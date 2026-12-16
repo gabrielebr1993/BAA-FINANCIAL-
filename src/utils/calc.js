@@ -9,6 +9,11 @@ import { CLAIM_FEE, DOBLE_MONTO, CATEGORIAS_CLAIM, CATEGORIAS_CLAIM_KEYS, METODO
 export const TODAS = 'todas'
 export const TODOS = 'todos' // filtro de chofer: "Todos los choferes"
 
+// Nombre canónico para emparejar: sin acentos, espacios colapsados, minúsculas.
+// Hace que "Fidel  Gutiérrez " ↔ "Fidel Gutierrez" sean el mismo chofer al cruzar
+// claims con los choferes del detalle (nombres que SpeedX/Gofo escriben distinto).
+export const normNombre = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+
 const clamp = (v, min = 0, max = 100) => Math.max(min, Math.min(max, v))
 
 // ---- reglas de cálculo configurables (empresa → ciudad → global) -------------
@@ -460,14 +465,16 @@ export function calcularPagos(inv, claims, drivers, ciudad, ajustesPorChofer = n
   // Ciudades de cada chofer (del resumen COMPLETO) para asignar cada claim a la
   // fila (chofer, ciudad) correcta y no duplicarlo en choferes de varias ciudades.
   const ciudadesPorChofer = {}
-  for (const ch of choferesFull) (ciudadesPorChofer[ch.nombre] = ciudadesPorChofer[ch.nombre] || []).push(ch.ciudad)
+  for (const ch of choferesFull) (ciudadesPorChofer[normNombre(ch.nombre)] = ciudadesPorChofer[normNombre(ch.nombre)] || []).push(ch.ciudad)
   const ciudadDeClaim = (c) => {
-    const cs = ciudadesPorChofer[c.courier] || []
+    const cs = ciudadesPorChofer[normNombre(c.courier)] || []
     if (cs.length <= 1) return cs[0] ?? c.ciudad ?? ''
     if (c.ciudad && cs.includes(c.ciudad)) return c.ciudad
     return cs[0] // sin coincidencia → ciudad principal (primera), sin doble conteo
   }
-  const K = (nombre, ciu) => `${nombre}||${ciu}`
+  // La clave empareja por nombre CANÓNICO (sin acentos/espacios), así un claim cae
+  // en el chofer correcto aunque SpeedX escriba el nombre distinto al del detalle.
+  const K = (nombre, ciu) => `${normNombre(nombre)}||${ciu}`
 
   // Claims válidos agrupados por (chofer, ciudad). Perdón = flag manual O método M3.
   // ANTI DOBLE-COBRO: un mismo tracking (waybill) NO se le cobra dos veces al mismo
@@ -476,7 +483,7 @@ export function calcularPagos(inv, claims, drivers, ciudad, ajustesPorChofer = n
   // descuento real de Gofo (descGofoPorCh) SÍ cuenta cada uno (es tu pérdida real).
   const activosDet = {}, totalPorCh = {}, descGofoPorCh = {}
   const trackCobrado = new Set() // `${chofer}||${waybill}` ya cobrado a este chofer
-  const claveTrack = (c) => `${(c.courier || '').trim().toLowerCase()}||${(c.waybill || '').trim().toUpperCase()}`
+  const claveTrack = (c) => `${normNombre(c.courier)}||${(c.waybill || '').trim().toUpperCase()}`
   for (const c of claimsValidos(claims)) {
     const ciu = ciudadDeClaim(c)
     const key = K(c.courier, ciu)

@@ -23,7 +23,7 @@ import { procesarArchivoSpeedX } from './parser'
 import { construirResumenSpeedX } from './resumen'
 import { corregirCiudadesSpeedX, necesitaCorreccion } from './corregirCiudades'
 import { CARRIERS } from '../index'
-import { buscarDriver, calcularPagos, promediosFlota, calificarChofer, TODAS } from '../../utils/calc'
+import { buscarDriver, calcularPagos, promediosFlota, calificarChofer, TODAS, normNombre } from '../../utils/calc'
 import { registrarAuditoria } from '../../utils/auditoria'
 import { eliminarFacturaCascada } from '../../utils/borrado'
 import { guardarCiudadesEmpresa } from '../../utils/empresaSettings'
@@ -32,7 +32,7 @@ import { Upload, Zap, Package, DollarSign, Truck, AlertTriangle, Save, CheckCirc
 import { Card, KPI, PageTitle, Boton, Tabla, Aviso, Badge, Input, Spinner } from '../../components/ui'
 import { useLang } from '../../i18n'
 
-const keyDe = (n) => (n || '').trim().toLowerCase()
+const keyDe = (n) => normNombre(n) // canónico: sin acentos, espacios colapsados, minúsculas
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100
 
 // ISO 'aaaa-mm-dd' → Date local (mediodía, para que no salte de día por zona horaria).
@@ -192,6 +192,20 @@ export default function CargarFacturaSpeedX() {
     const m = {}
     for (const c of proc?.claims || []) m[keyDe(c.courier)] = (m[keyDe(c.courier)] || 0) + Math.abs(c.montoGofo)
     return m
+  }, [proc])
+
+  // Claims HUÉRFANOS: su "Driver" no coincide con ningún chofer del detalle de la
+  // semana (nombre escrito distinto, o chofer sin entregas). No se le descuentan a
+  // nadie hasta corregir el nombre; se avisan para que no se escape el descuento.
+  const claimsHuerfanos = useMemo(() => {
+    if (!proc) return []
+    const nombresCh = new Set((proc.resumen?.resumenChoferes || []).map((ch) => keyDe(ch.nombre)))
+    const m = {}
+    for (const c of proc.claims || []) {
+      const k = keyDe(c.courier)
+      if (!nombresCh.has(k)) { (m[k] = m[k] || { nombre: c.courier || '(sin nombre)', n: 0, total: 0 }).n++; m[k].total += Math.abs(c.montoGofo || 0) }
+    }
+    return Object.values(m).sort((a, b) => b.total - a.total)
   }, [proc])
 
   const filas = useMemo(() => {
@@ -704,6 +718,17 @@ export default function CargarFacturaSpeedX() {
               <KPI label={t('Ingreso (CONFIRM RATE)')} value={money(res.ingresoTotal)} icon={DollarSign} accent="gold" />
               <KPI label={`${t('Claims')} (${res.totalClaims})`} value={money(res.totalDescuentoGofo)} icon={AlertTriangle} accent="red" />
             </div>
+            {claimsHuerfanos.length > 0 && (
+              <Aviso tipo="warn" className="mt-3">
+                <div className="space-y-1">
+                  <div><b>⚠ {claimsHuerfanos.length} {t('claim(s) no coinciden con ningún chofer de la semana')}</b> — {t('no se le descuentan a nadie hasta corregir el nombre.')}</div>
+                  <div className="text-xs">
+                    {claimsHuerfanos.slice(0, 8).map((h) => `${h.nombre} (${h.n} · ${money(h.total)})`).join(' · ')}{claimsHuerfanos.length > 8 ? '…' : ''}
+                  </div>
+                  <div className="text-xs opacity-90">{t('Revisa que el nombre del chofer en SpeedX coincida con el de MilePay. Ya se ignoran acentos y espacios de más; si aún no cuadra, suele ser un nombre escrito distinto o un chofer sin entregas esa semana.')}</div>
+                </div>
+              </Aviso>
+            )}
             {v?.speedx && (
               <div className="mt-3 rounded-xl bg-slate-50 p-3 text-sm dark:bg-slate-800/60">
                 <span className="text-slate-500 dark:text-slate-400">{t('Total oficial de SpeedX (DSP Summary):')}</span>{' '}
