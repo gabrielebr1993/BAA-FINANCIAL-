@@ -1,13 +1,16 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { Link } from 'react-router-dom'
+import { collection, query, where, getDocs, deleteDoc, doc } from 'firebase/firestore'
+import { db } from '../firebase'
 import { useAuth } from '../AuthContext'
 import { useData } from '../DataContext'
+import { useCarrier } from '../carriers/CarrierContext'
 import { perdonarClaim, quitarPerdon, decidirClaimRepetido, perdonarVarios, quitarPerdonVarios, cambiarMetodoClaim, cambiarMetodoVarios } from '../utils/claims'
 import { porCiudad, claimsDeCiudad, claimsValidos, detectarClaimsRepetidos, detectarTrackingDuplicado, feeDeClaim, metodoDe, categoriaClaim, etiquetaCategoria, TODAS } from '../utils/calc'
 import { nombreCiudad } from '../constants'
 import { money, num } from '../utils/format'
 import { exportarExcel, exportarPDF } from '../utils/exportar'
-import { AlertTriangle, Handshake, Ban, Percent, TrendingDown, Copy, Check, X, FileSpreadsheet, FileText, DollarSign, ChevronDown } from 'lucide-react'
+import { AlertTriangle, Handshake, Ban, Percent, TrendingDown, Copy, Check, X, FileSpreadsheet, FileText, DollarSign, ChevronDown, Clock, Trash2 } from 'lucide-react'
 import { Card, KPI, PageTitle, Boton, Tabla, Badge, Input, Select, Cargando, EstadoVacio } from '../components/ui'
 import { useLang } from '../i18n'
 import { conCarrier } from '../utils/carrierTexto'
@@ -217,6 +220,9 @@ export default function Claims() {
   return (
     <div>
       <PageTitle>{t('Claims')}</PageTitle>
+
+      {/* PENDING CLAIMS de SpeedX: informativos, aún no cobran. */}
+      <PendientesSpeedXCard />
 
       {/* REEMBOLSOS (Refunds de SpeedX): plata que SpeedX DEVUELVE, por chofer. */}
       {refunds.length > 0 && (
@@ -484,5 +490,83 @@ export default function Claims() {
         </>
       )}
     </div>
+  )
+}
+
+// ── PENDING CLAIMS (SpeedX) ──────────────────────────────────────────────────
+// Claims que SpeedX aún no finaliza (cargados del archivo aparte). Son
+// INFORMATIVOS: no descuentan a nadie hasta que lleguen finalizados en la
+// factura. Solo lectura aquí; para cargar/gestionar se usa Cargar Factura →
+// Pending Claims.
+function PendientesSpeedXCard() {
+  const { t } = useLang()
+  const { activeCompanyId } = useData()
+  const { carrier } = useCarrier()
+  const [pend, setPend] = useState([])
+  const [cargando, setCargando] = useState(true)
+  const [abierto, setAbierto] = useState(false)
+
+  const cargar = async () => {
+    if (!activeCompanyId) { setPend([]); setCargando(false); return }
+    setCargando(true)
+    try {
+      const snap = await getDocs(query(collection(db, 'claims'), where('companyId', '==', activeCompanyId), where('esPendiente', '==', true)))
+      setPend(snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((c) => !c.reconciliadoEn))
+    } catch { setPend([]) } finally { setCargando(false) }
+  }
+  useEffect(() => { if (carrier === 'speedx') cargar() }, [activeCompanyId, carrier]) // eslint-disable-line
+
+  const porChofer = useMemo(() => {
+    const m = {}
+    for (const c of pend) { const k = c.driverNombre || c.courier || '—'; (m[k] = m[k] || { nombre: k, n: 0, total: 0, items: [] }); m[k].n++; m[k].total += Math.abs(c.montoGofo || 0); m[k].items.push(c) }
+    return Object.values(m).sort((a, b) => b.total - a.total)
+  }, [pend])
+  const total = pend.reduce((a, c) => a + Math.abs(c.montoGofo || 0), 0)
+
+  const quitar = async (c) => {
+    if (!window.confirm(`¿Quitar el claim pendiente ${c.waybill} (${c.driverNombre || c.courier})?`)) return
+    try { await deleteDoc(doc(db, 'claims', c.id)); await cargar() } catch { /* noop */ }
+  }
+
+  if (carrier !== 'speedx') return null
+  if (cargando || pend.length === 0) return null
+
+  return (
+    <Card className="mb-4 border border-amber-300/70 p-4 dark:border-amber-500/30">
+      <button onClick={() => setAbierto((o) => !o)} className="flex w-full items-center gap-2 text-left">
+        <span className="grid h-9 w-9 place-items-center rounded-xl bg-amber-500/10 text-amber-600"><Clock size={17} /></span>
+        <div className="min-w-0 flex-1">
+          <div className="font-bold text-brand-navy dark:text-slate-100">{t('Claims pendientes (SpeedX)')}</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">{t('Aún no finalizados — informativos, no descuentan todavía.')}</div>
+        </div>
+        <Badge color="gold">{num(pend.length)} · {money(total)}</Badge>
+        <ChevronDown size={18} className={`text-slate-400 transition ${abierto ? 'rotate-180' : ''}`} />
+      </button>
+      {abierto && (
+        <div className="mt-3 space-y-2">
+          {porChofer.map((p) => (
+            <div key={p.nombre} className="rounded-xl border border-slate-200 p-3 dark:border-slate-700/60">
+              <div className="mb-1.5 flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-brand-navy dark:text-slate-100">{p.nombre}</span>
+                <Badge color="gold">{p.n} {t('pendiente(s)')}</Badge>
+                <span className="ml-auto font-mono text-sm font-bold text-brand-navy dark:text-slate-100">{money(p.total)}</span>
+              </div>
+              <div className="space-y-1">
+                {p.items.map((c) => (
+                  <div key={c.id} className="flex flex-wrap items-center gap-2 border-t border-slate-50 py-1 text-xs dark:border-slate-800/60">
+                    <span className="font-mono text-slate-500">{c.waybill}</span>
+                    {c.claimType && <span className="text-slate-400">· {c.claimType}</span>}
+                    {c.ciudad && <Badge color="slate">{c.ciudad}</Badge>}
+                    <span className="ml-auto font-mono font-semibold">{money(Math.abs(c.montoGofo || 0))}</span>
+                    <button onClick={() => quitar(c)} className="text-rose-400 hover:text-rose-600" title={t('Quitar')}><Trash2 size={13} /></button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+          <p className="text-[11px] text-slate-400">{t('Se eliminan solos cuando el mismo tracking llega finalizado en una factura. Para cargar más, ve a')} <Link to="/facturas" className="font-semibold text-brand-gold hover:underline">{t('Cargar Factura → Pending Claims')}</Link>.</p>
+        </div>
+      )}
+    </Card>
   )
 }
