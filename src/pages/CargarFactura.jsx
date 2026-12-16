@@ -19,14 +19,32 @@ import Verificacion from '../components/Verificacion'
 import { useLang } from '../i18n'
 import { useCarrier } from '../carriers/CarrierContext'
 import CargarFacturaSpeedX from '../carriers/speedx/CargarFacturaSpeedX'
+import CargarPendingClaims from '../carriers/speedx/CargarPendingClaims'
 
 // Multi-Company: ÚNICA bifurcación por compañía a nivel de página. Cada carrier
 // tiene su propio importador (parser + algoritmo); el resto de pantallas son
 // compartidas. Gofo sigue en este archivo EXACTAMENTE igual que siempre.
 export default function CargarFactura() {
   const { carrier } = useCarrier()
-  if (carrier === 'speedx') return <CargarFacturaSpeedX />
+  if (carrier === 'speedx') return <CargarSpeedXTabs />
   return <CargarFacturaGofo />
+}
+
+// SpeedX: dos cargadores — la factura oficial y el archivo aparte de Pending Claims.
+function CargarSpeedXTabs() {
+  const { t } = useLang()
+  const [tab, setTab] = useState('factura')
+  const tabs = [['factura', t('Factura oficial')], ['pending', t('Pending Claims')]]
+  return (
+    <div>
+      <div className="mb-4 inline-flex rounded-xl border border-slate-200 p-0.5 dark:border-slate-700">
+        {tabs.map(([id, label]) => (
+          <button key={id} onClick={() => setTab(id)} className={`rounded-lg px-4 py-1.5 text-sm font-semibold transition ${tab === id ? 'bg-brand-navy text-white' : 'text-slate-500 hover:text-brand-navy dark:text-slate-300'}`}>{label}</button>
+        ))}
+      </div>
+      {tab === 'factura' ? <CargarFacturaSpeedX /> : <CargarPendingClaims />}
+    </div>
+  )
 }
 
 function CargarFacturaGofo() {

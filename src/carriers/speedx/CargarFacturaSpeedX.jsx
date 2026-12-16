@@ -15,7 +15,7 @@
 // ============================================================================
 import { useState, useRef, useMemo, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { collection, addDoc, serverTimestamp, writeBatch, doc, updateDoc } from 'firebase/firestore'
+import { collection, addDoc, serverTimestamp, writeBatch, doc, updateDoc, query, where, getDocs } from 'firebase/firestore'
 import { db } from '../../firebase'
 import { useAuth } from '../../AuthContext'
 import { useData } from '../../DataContext'
@@ -453,6 +453,24 @@ export default function CargarFacturaSpeedX() {
       if (claimDocsEmbed.length && claimDocsEmbed.length <= 1500) {
         await updateDoc(doc(db, 'invoices', ref.id), { claimsData: claimDocsEmbed })
       }
+
+      // RECONCILIACIÓN de PENDING CLAIMS: un tracking que estaba como "pendiente"
+      // (cargado del archivo aparte) y ahora llega FINALIZADO en esta factura se
+      // elimina del pendiente (ya se cobra aquí con el monto confirmado). Así no
+      // queda doble ni se cobra lo no confirmado.
+      try {
+        const wbFinalizados = new Set(proc.claims.map((c) => normWb(c.waybill)).filter(Boolean))
+        if (wbFinalizados.size) {
+          const qp = query(collection(db, 'claims'), where('companyId', '==', activeCompanyId), where('esPendiente', '==', true))
+          const snap = await getDocs(qp)
+          const aBorrar = snap.docs.filter((d) => wbFinalizados.has(normWb(d.data().waybill)))
+          for (let i = 0; i < aBorrar.length; i += chunk) {
+            const batch = writeBatch(db)
+            aBorrar.slice(i, i + chunk).forEach((d) => batch.delete(d.ref))
+            await batch.commit()
+          }
+        }
+      } catch { /* la reconciliación de pendientes nunca bloquea el guardado de la factura */ }
 
       // d) driverStats para el portal del chofer: MISMO motor de Gofo
       // (calcularPagos ya suma stops × tarifaStop) + calificación vs. la flota.

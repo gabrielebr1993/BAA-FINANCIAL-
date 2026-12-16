@@ -275,8 +275,8 @@ export function totalesFiltrados(inv, ciudad) {
 // Empareja un chofer del resumen con su tarifa en `drivers` (por nombre, texto).
 export function buscarDriver(drivers, nombre) {
   if (!drivers || !nombre) return null
-  const n = nombre.trim().toLowerCase()
-  return drivers.find((d) => (d.nombre || '').trim().toLowerCase() === n) || null
+  const n = normNombre(nombre) // canónico: sin acentos/espacios de más
+  return drivers.find((d) => normNombre(d.nombre) === n) || null
 }
 
 // ---- claims repetidos y conteo canónico --------------------------------------
@@ -360,6 +360,7 @@ export function detectarTrackingDuplicado(claims) {
 export function claimsValidos(claims) {
   const grupos = {}
   for (const c of claims || []) {
+    if (c && c.esPendiente) continue // Pending Claims (SpeedX): informativos, NO cobran
     const k = claveWaybill(c)
     ;(grupos[k] = grupos[k] || []).push(c)
   }

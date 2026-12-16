@@ -369,6 +369,67 @@ function procesarSpeedXNuevo(wb, nombreArchivo = '') {
   }
 }
 
+// ── Pending Claims (archivo APARTE de SpeedX) ────────────────────────────────
+// SpeedX a veces manda un archivo suelto "Pending Claims" (una sola hoja "Claims",
+// sin Delivery Data ni Settlement). Son claims que AÚN no finaliza: trae el monto
+// INICIAL (HQ) pero el Confirmado y la decisión de cobro van vacíos. Se cargan como
+// informativos (no descuentan) hasta que lleguen finalizados en la factura.
+export function procesarPendingClaimsSpeedX(arrayBuffer, nombreArchivo = '') {
+  const wb = XLSX.read(arrayBuffer, { type: 'array', raw: true })
+  const ws = hoja(wb, 'Claims') || hoja(wb, 'Pending Claims')
+  if (!ws) throw new Error('El archivo no trae la hoja "Claims". ¿Es el archivo de Pending Claims de SpeedX?')
+  const mc = filasMatriz(ws)
+  // Detecta la fila de encabezado (tolera filas de título arriba).
+  let hr = 0
+  for (let i = 0; i < Math.min(10, mc.length); i++) {
+    const row = (mc[i] || []).map(norm)
+    if (row.some((c) => c.includes('trackingnumber') || c === 'trackingno' || c === 'tracking') && row.some((c) => c.includes('claim') || c.includes('value') || c.includes('amount') || c.includes('driver'))) { hr = i; break }
+  }
+  const ix = indices(mc[hr], [
+    ['track', ['Tracking Number', 'TrackingNo', 'Tracking'], 0],
+    ['driver', ['Driver', 'Courier', 'Driver Name'], 12],
+    // El monto se toma por FILA: Confirmado si tiene valor; si está vacío (típico en
+    // pendientes), el Inicial de HQ; y como respaldo el formato viejo "Claim Value".
+    ['confirmado', ['[Regional] Confirmed Claim Amount ($)', 'Confirmed Claim Amount ($)'], 21],
+    ['inicial', ['[HQ] Initial Claim Amount ($)', 'Initial Claim Amount ($)'], 20],
+    ['valorLegacy', ['Claim Value ($)', 'Claim Value', 'Claim Amount ($)', 'Claim Amount'], -1],
+    ['tipo', ['[Regional] Claim Type', 'Claim Type', 'Claim Category'], 19],
+    ['ruta', ['Last Physical Delivery Route Name', 'Route Name', 'Route'], 13],
+    ['zip', ['Zip Code', 'Zipcode', 'Postal Code'], 6],
+    ['periodo', ['Week Filed (Fin. Wk)', 'Week Filed', 'Week'], 3],
+    ['fleet', ['Fleet Name', 'DSP Name'], 9],
+    ['sc', ['SC', 'Service Center'], 5],
+    ['decision', ['[Regional] Charge Decision', 'Charge Decision'], 22],
+  ])
+  const montoFila = (f) => {
+    const conf = ix.confirmado >= 0 ? Math.abs(toNum(f[ix.confirmado])) : 0
+    if (conf > 0) return conf
+    const ini = ix.inicial >= 0 ? Math.abs(toNum(f[ix.inicial])) : 0
+    if (ini > 0) return ini
+    return ix.valorLegacy >= 0 ? Math.abs(toNum(f[ix.valorLegacy])) : 0
+  }
+  const claims = []
+  let sinMonto = 0
+  for (let r = hr + 1; r < mc.length; r++) {
+    const f = mc[r]; if (!f || !f[ix.track]) continue
+    const val = montoFila(f)
+    if (!(val > 0)) sinMonto++
+    const courier = String(f[ix.driver] ?? '').trim().replace(/\s+/g, ' ')
+    const fleet = String(f[ix.fleet] ?? '').trim()
+    const ciudad = codigoFleet(fleet) || String(f[ix.sc] ?? '').trim() || 'SPX'
+    claims.push({
+      waybill: String(f[ix.track]).trim(), courier, date: String(f[ix.periodo] ?? '').trim(),
+      postalCode: String(f[ix.zip] ?? '').trim(), claimType: String(f[ix.tipo] ?? '').trim(), categoria: categoriaClaimSpeedX(f[ix.tipo]),
+      montoGofo: -val, valor: val, delFee: 0, ruta: String(f[ix.ruta] ?? '').trim(),
+      chargeDecision: String(f[ix.decision] ?? '').trim(), ciudad, esPendiente: true,
+    })
+  }
+  const fleet = claims.length ? (() => { const ws2 = hoja(wb, 'Claims'); const m2 = filasMatriz(ws2); const i2 = indices(m2[hr], [['fleet', ['Fleet Name', 'DSP Name'], 9]]); return String((m2[hr + 1] || [])[i2.fleet] || '').trim() })() : ''
+  const ciudad = claims.length ? claims[0].ciudad : 'SPX'
+  const total = Math.round(claims.reduce((a, c) => a + c.valor, 0) * 100) / 100
+  return { carrier: 'speedx', esPending: true, nombreArchivo, claims, ciudad, fleet, total, sinMonto }
+}
+
 // ── Parser principal ─────────────────────────────────────────────────────────
 // arrayBuffer → { detalles, claims, driverSummary, oficial, semana, fechas,
 //                 ciudad, fleet, verificacion, avisos }
